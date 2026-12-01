@@ -1,15 +1,17 @@
 
 $huduBaseURL = "your-hudu-url.huducloud.com"
 $HuduAPIKey = "hudu api key"
-$passportalData_APIkeyID="secret key here"
-$PassportalData_SecretKey="key id here"
+$passportalData_APIkeyID = "API key / access key ID here" # Legacy key ID or service-account API key (sa_...)
+$PassportalData_SecretKey = "API secret / secret access key here"
+$PassportalData_OrganizationKey = $null # Required for service accounts; prompted securely if omitted
+$PassportalAuthType = "Auto" # Auto detects sa_ keys. Optional override: Legacy or ServiceAccount
 $PassportalRunbooksPath = "C:\tmp\RunbooksFolder"
 $PassportalDocsConvert = $true
 $PassportalSkipDocTypes = @() # @("asset","ssl") Optional: skip migrating specific Passportal doctypes- leave as empty array if you dont want to skip anything
 $SelectedLocation = @{APIBase="us-clover"; name="United States"}
 $AssociatePassowrdsAssets = $false # if this is turned on, you may have to match many passwords to their respective assets in hudu. 
 $PassportalPasswordFolderScope = "Global" # Global, Company, or None. Global creates/reuses password folders without a company id so they can be reused across companies.
-$csvPath = "" your absolute path to csv export files
+$csvPath = "" # Your absolute path to CSV export files
 . .\Passportal-Migration.ps1
 
 
