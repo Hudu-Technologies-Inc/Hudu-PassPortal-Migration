@@ -1,22 +1,77 @@
 
 function Get-PassportalAuthToken {
     param (
-        [string]$scope = 'docs_api',
-        [string]$presharedSecret = "aUa&&XUQBJXz2x&"
+        [string]$scope,
+        [string]$presharedSecret = "aUa&&XUQBJXz2x&",
+        [ValidateSet('Auto', 'Legacy', 'ServiceAccount')]
+        [string]$authType = ($passportalData.AuthType ?? 'Auto')
     )
-    $SHAObject = New-Object System.Security.Cryptography.HMACSHA256
-    $SHAObject.key = [Text.Encoding]::ASCII.GetBytes($passportalData.APIkeyId)
-    $signature = $SHAObject.ComputeHash([Text.Encoding]::ASCII.GetBytes($PresharedSecret))
-    $StringifiedHash = [System.BitConverter]::ToString($signature).Replace('-', '').ToLower()
-    $response = Invoke-RestMethod -Headers @{'X-KEY'  = $passportalData.APIkey; 'X-HASH' = $StringifiedHash} `
-                -Uri "https://$($selectedLocation.APIBase).passportalmsp.com/api/v2/auth/client_token" -Method POST `
-                -Body @{'content' = $PresharedSecret; 'scope'   = "$scope"} `
-                -ContentType "application/x-www-form-urlencoded"
-    Set-PrintAndLog -message "Authentication Result $(if ($response -and $response.success -and $true -eq $response.success) {'Successful'} else {'Failure'})"  -Color DarkBlue
+    # PowerShell does not validate parameter defaults loaded from configuration.
+    if (@('Auto', 'Legacy', 'ServiceAccount') -notcontains $authType) {
+        throw 'Invalid Passportal authentication type. Set $PassportalAuthType to Auto, Legacy, or ServiceAccount.'
+    }
+    $apiKey = ([string]$passportalData.APIkey).Trim()
+    $apiSecret = [string]$passportalData.APIkeyId
+    if ([string]::IsNullOrWhiteSpace($apiKey) -or [string]::IsNullOrWhiteSpace($apiSecret)) {
+        throw 'Passportal authentication requires both an API key / access key ID and its matching secret.'
+    }
+
+    if ($authType -eq 'Auto') {
+        $authType = if ($apiKey.StartsWith('sa_', [StringComparison]::OrdinalIgnoreCase)) { 'ServiceAccount' } else { 'Legacy' }
+    }
+    $baseURL = $passportalData.BaseURL
+    if ([string]::IsNullOrWhiteSpace($baseURL)) {
+        $baseURL = "https://$($selectedLocation.APIBase).passportalmsp.com/"
+    }
+    $baseURL = $baseURL.TrimEnd('/')
+
+    if ($authType -eq 'ServiceAccount') {
+        if ([string]::IsNullOrWhiteSpace($scope)) { $scope = 'everything' }
+        if ($scope -cne 'everything') {
+            throw "Passportal service-account authentication requires the 'everything' scope."
+        }
+        if ([string]::IsNullOrWhiteSpace($passportalData.OrganizationKey)) {
+            $passportalData.OrganizationKey = Read-Host 'Passportal organization key (required for service-account authentication)' -MaskInput
+        }
+        if ([string]::IsNullOrWhiteSpace($passportalData.OrganizationKey)) {
+            throw 'Passportal service-account authentication requires an organization key. Set $PassportalData_OrganizationKey in your environment file.'
+        }
+
+        # https://developer.n-able.com/passportal/reference/issueserviceaccounttoken
+        $body = @{
+            organization_key = $passportalData.OrganizationKey
+            api_key = $apiKey
+            api_secret = $apiSecret
+            scope = $scope
+        } | ConvertTo-Json -Compress
+        $response = Invoke-RestMethod -Uri "$baseURL/api/v2/auth/service_account_token" `
+            -Method Post -Body $body -ContentType 'application/json' -ErrorAction Stop
+    } else {
+        if ([string]::IsNullOrWhiteSpace($scope)) { $scope = 'docs_api' }
+        $SHAObject = [System.Security.Cryptography.HMACSHA256]::new()
+        try {
+            $SHAObject.Key = [Text.Encoding]::ASCII.GetBytes($apiSecret)
+            $signature = $SHAObject.ComputeHash([Text.Encoding]::ASCII.GetBytes($presharedSecret))
+            $stringifiedHash = [BitConverter]::ToString($signature).Replace('-', '').ToLowerInvariant()
+        } finally {
+            $SHAObject.Dispose()
+        }
+        $response = Invoke-RestMethod -Headers @{'X-KEY' = $apiKey; 'X-HASH' = $stringifiedHash} `
+            -Uri "$baseURL/api/v2/auth/client_token" -Method Post `
+            -Body @{'content' = $presharedSecret; 'scope' = $scope} `
+            -ContentType 'application/x-www-form-urlencoded' -ErrorAction Stop
+    }
+
+    if ($response.success -ne $true -or [string]::IsNullOrWhiteSpace($response.access_token)) {
+        throw "Passportal $authType authentication failed or returned no access token. Check the selected region and credentials."
+    }
+    Set-PrintAndLog -message "Passportal $authType authentication successful." -Color DarkBlue
 
     return @{
         token   = $response.access_token
         refresh_token = $response.refresh_token
+        expiry_time = $response.expiry_time
+        auth_type = $authType
         headers = @{ 'x-access-token' = $response.access_token }
     }
 }

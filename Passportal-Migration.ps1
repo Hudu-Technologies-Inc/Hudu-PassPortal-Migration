@@ -16,10 +16,19 @@ foreach ($requiredfolder in @("$workdir\logs","$workdir\logs\errored","$workdir\
         New-Item -ItemType Directory -Path $requiredfolder -Force -ErrorAction Stop | Out-Null
     }
 }
+if ([string]::IsNullOrWhiteSpace($passportalData_APIkeyID)) {
+    $passportalData_APIkeyID = Read-Host "Passportal API key / access key ID (legacy or sa_ service account)"
+}
+if ([string]::IsNullOrWhiteSpace($PassportalData_SecretKey)) {
+    $PassportalData_SecretKey = Read-Host "Passportal API secret / secret access key" -MaskInput
+}
 $passportalData = @{
     docTypes = @("asset","active_directory","application","backup","email","folders","file_sharing","contact","location","internet","lan","printing","remote_access","vendor","virtualization","voice","wireless","licencing","custom","ssl");
-    APIkey = $($passportalData_APIkeyID ?? "$(read-host "please enter your Passportal API key")"); APIkeyId = $($PassportalData_SecretKey ?? "$(read-host "please enter your Passportal API key ID")")
-    Token = $null; Headers = @{}; BaseURL = $null; clients=@(); Documents =@(); csvData = @{}
+    # Retain the existing property names: APIkey is the key ID; APIkeyId holds the secret.
+    APIkey = $passportalData_APIkeyID; APIkeyId = $PassportalData_SecretKey
+    OrganizationKey = $PassportalData_OrganizationKey
+    AuthType = $PassportalAuthType ?? 'Auto'
+    Token = $null; RefreshToken = $null; ExpiryTime = $null; Headers = @{}; BaseURL = $null; clients=@(); Documents =@(); csvData = @{}
 }
 
 $PassportalSkipDocTypes = @($PassportalSkipDocTypes)
@@ -29,7 +38,7 @@ if ($PassportalSkipDocTypes.Count -gt 0) {
 }
 
 $PassportalDocsConvert = $PassportalDocsConvert ?? $false
-$sensitiveVars = @("PassportalApiKey","PassportalApiKeyId","HuduApiKey","PassPortalHeaders","passportalData")
+$sensitiveVars = @("PassportalApiKey","PassportalApiKeyId","passportalData_APIkeyID","PassportalData_SecretKey","PassportalData_OrganizationKey","authResult","HuduApiKey","PassPortalHeaders","passportalData")
 $HuduBaseURL = $HuduBaseURL ?? "$(read-host "please enter your Hudu Base url")"
 $HuduAPIKey = $HuduAPIKey ?? "$(read-host "please enter your Hudu API Key")"
 $SelectedLocation = $SelectedLocation ?? $(Select-ObjectFromList -allowNull $false -objects $PPBaseURIs -message "Choose your Location for Passportal API access")
@@ -68,6 +77,8 @@ Set-IncrementedState -newState "Check Source data and get Source Data Options"
 Set-IncrementedState -newState "Authenticate to Passportal"
 $authResult = Get-PassportalAuthToken    
 $passportalData.Token = $authResult.token
+$passportalData.RefreshToken = $authResult.refresh_token
+$passportalData.ExpiryTime = $authResult.expiry_time
 $passportalData.Headers = $authResult.headers
 
 Set-IncrementedState -newState "Load Source Data"
