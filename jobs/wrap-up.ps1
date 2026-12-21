@@ -5,4 +5,4 @@ $ipamResult = Invoke-OmniIPAMSyncByAssetLayout `
     -HostnameFieldLabels $HostnameFieldLabels `
     -DefaultGatewayFieldLabels $gatewayFieldLabels `
     -AssetLayouts (get-huduassetlayouts) `
-    -CachedAssets $(get-huduassets) 
+    -CachedAssets @($CreatedAssets | ForEach-Object { $_.HuduAsset })
