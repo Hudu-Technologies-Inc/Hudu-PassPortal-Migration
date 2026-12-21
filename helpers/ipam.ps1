@@ -983,10 +983,10 @@ function Compress-IntsToRanges {
   for ($i = 1; $i -lt $vals.Count; $i++) {
     $cur = $vals[$i]
     if ($cur -eq $prev + 1) { $prev = $cur; continue }
-       if ($start -eq $prev) { $ranges.Add("$start") | Out-Null} else { $ranges.Add("$start-$prev") | Out-Null } 
+    $ranges.Add("$start-$prev") | Out-Null
     $start = $prev = $cur
   }
-  if ($start -eq $prev) { $ranges.Add("$start") | Out-Null } else { $ranges.Add("$start-$prev") | Out-Null } 
+  $ranges.Add("$start-$prev") | Out-Null
   ($ranges -join ',')
 }
 function Test-CidrEquivalent {
