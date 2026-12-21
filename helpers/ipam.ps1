@@ -1117,7 +1117,7 @@ function Ensure-HuduIPAddress {
   )
 
   # Try to find existing IP by company+network+address (adjust if your API exposes a direct GET)
-  $existing = (Get-HuduIPAddresses -CompanyId $CompanyId) |  Where-Object { $_.address -eq $Address } | Select-Object -First 1
+  $existing = Get-HuduIPAddresses -CompanyId $CompanyId -Address $Address | Where-Object { $_.address -eq $Address } | Select-Object -First 1
   if ($existing) { return $existing }
 
   $newIpParams = @{
