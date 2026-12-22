@@ -1881,6 +1881,7 @@ $gatewayFieldLabels = $gatewayFieldLabels ?? @(
     'Default Gateway'
     'Gateway'
     'WAN Default Gateway'
+    'Public Gateway'
     'Gateway Address'
     'Gateway(S)'
 
