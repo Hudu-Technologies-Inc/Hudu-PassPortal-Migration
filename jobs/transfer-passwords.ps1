@@ -320,20 +320,22 @@ foreach ($newCredential in $passwordsToProcess) {
 
 
     $TOTP = $null; $TOTP = $newcredential.'TOTP Secret' ?? $null;
+    $TOTPnotice = $null
     if (-not [string]::IsNullOrWhiteSpace($TOTP)) {
-        $TOTP = "$TOTP".Trim().ToUpper()
-        $isValidBase32 = $TOTP -match '^[A-Z2-7]+$'
-        $lengthOK = $TOTP.Length -ge 16 -and $TOTP.Length -le 80
+        $TOTP = "$TOTP".ToUpperInvariant() -replace '[\s=]', ''
+        $isValidBase32 = $TOTP -cmatch '\A[A-Z2-7]+\z'
+        $lengthOK = $TOTP.Length -ge 16 -and $TOTP.Length -le 10000
 
         $TOTP = if ($isValidBase32 -and $lengthOK) { $TOTP } else { $null }
 
         if (-not ($isValidBase32 -and $lengthOK)) {
-            Write-Warning "Invalid OTP secret for $($unmatchedPassword.ITGObject.attributes.name): $($unmatchedPassword.ITGObject.attributes.otp_secret)... valid base32? $isValidBase32 length ok? $lengthOK (min / max is 16 / 80 chars)"
-        } else {
-            Write-Host "Valid TOTP secret found for $($credentialName)"
+            $TOTPnotice = "$credentialName has an invalid TOTP secret - keeping in notes for posterity: $($newcredential.'TOTP Secret')"
         }
+
         $NewPassSplat.OTPSecret = $TOTP
-    } else {write-host "No TOTP secret for $($credentialName)"}
+    } else {
+        Write-Host "No TOTP secret for $credentialName"
+    }
 
     if (-not [string]::IsNullOrEmpty($newCredential.URL)){
         $NewPassSplat["URL"] = $newCredential.URL
@@ -349,6 +351,12 @@ foreach ($newCredential in $passwordsToProcess) {
         if (-not [string]::IsNullOrEmpty($Description_or_Notes)){$Description_or_Notes += "`n`n"}
         $Description_or_Notes += $($newCredential.Notes)
     }
+    if ($null -ne $TOTPnotice) {
+        if (-not [string]::IsNullOrEmpty($Description_or_Notes)){$Description_or_Notes += "`n`n"}
+        $Description_or_Notes += $TOTPnotice
+    }
+
+
     if (-not [string]::IsNullOrEmpty($Description_or_Notes)){
         $NewPassSplat["Description"] = $Description_or_Notes
     }
