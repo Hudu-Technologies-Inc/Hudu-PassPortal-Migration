@@ -330,6 +330,7 @@ foreach ($newCredential in $passwordsToProcess) {
 
         if (-not ($isValidBase32 -and $lengthOK)) {
             $TOTPnotice = "$credentialName has an invalid TOTP secret - keeping in notes for posterity: $($newcredential.'TOTP Secret')"
+            write-host "TOTP seed was present in the source export but failed migration validation. Original value retained for manual review; $TOTPnotice"
         }
 
         $NewPassSplat.OTPSecret = $TOTP
@@ -351,7 +352,7 @@ foreach ($newCredential in $passwordsToProcess) {
         if (-not [string]::IsNullOrEmpty($Description_or_Notes)){$Description_or_Notes += "`n`n"}
         $Description_or_Notes += $($newCredential.Notes)
     }
-    if ($null -ne $TOTPnotice) {
+    if (-not [string]::IsNullOrEmpty($TOTPnotice)) {
         if (-not [string]::IsNullOrEmpty($Description_or_Notes)){$Description_or_Notes += "`n`n"}
         $Description_or_Notes += $TOTPnotice
     }
