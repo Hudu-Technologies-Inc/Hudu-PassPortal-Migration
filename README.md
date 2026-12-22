@@ -38,7 +38,22 @@ To configure Passportal access:
 
 1. Log in to Passportal.
 2. Navigate to **Settings** from the left-hand navigation menu.
-3. Click **Create Access Key**.
+3. Open **API Keys**. Use the **API Keys** tab to create a service-account key, or **Legacy Docs API Keys** for a legacy access key.
+
+Both key types work with the same environment variables:
+
+```powershell
+$passportalData_APIkeyID = "your API key or legacy access key ID"
+$PassportalData_SecretKey = "your matching API secret or legacy secret access key"
+$PassportalData_OrganizationKey = $null # Set your organization key here for a service account, or enter it when prompted
+$PassportalAuthType = "Auto"
+```
+
+`Auto` routes keys beginning with `sa_` to service-account authentication using the `everything` scope. Other keys use the existing legacy HMAC authentication with `docs_api`. Service-account authentication additionally requires your **organization key**, and the key's permission level and security groups must allow access to the clients and documents you are migrating. Both flows return the same access-token header for the migration's document requests.
+
+If your key uses a different prefix, set `$PassportalAuthType = "ServiceAccount"` explicitly. `"Legacy"` is also available as an override. Authentication errors stop the migration rather than retrying with another key type.
+
+See N-able's [service-account authentication reference](https://developer.n-able.com/passportal/reference/issueserviceaccounttoken) and [November 3, 2026 release notes](https://status.n-able.com/2026/11/03/expanded-passportal-api-now-available/). Existing legacy integrations remain supported.
 
 You'll need a new environment file to store these.
 Here's a quick snippet to make a new copy of this file and edit it in Notepad. You'll want to create this file to hold your environment's configuration
@@ -160,7 +175,7 @@ You can list multiple doctypes (for example `@("asset","ssl")`).
 
 <img width="710" height="292" alt="image" src="https://github.com/user-attachments/assets/161bb82e-b973-46d8-8d4e-c482a7257e97" />
 
-If you are experiencing trouble authenticating to Passportal, you might try switching the 'secret key' and 'key id' in your environment file or when you are prompted, they are about the same length and easy to mix-up.
+If authentication fails, check that `$passportalData_APIkeyID` contains the API key / access key ID and `$PassportalData_SecretKey` contains its matching secret. Service-account keys also need the correct organization key, region, permissions, and security groups.
 
 We'll then load all the data possible from the Passportal API, which can take a while. 
 
@@ -175,6 +190,19 @@ If there are companies present in Hudu, you'll be prompted for which company (if
 <img width="785" height="125" alt="image" src="https://github.com/user-attachments/assets/62022e0e-fc66-4d64-84af-7f7cb8910f36" />
 
 During this prompt, you can select 1 for Skip, 2 for create new if there are no matches. Otherwise, selecting an existing company in Hudu will attribute that client's assets/objects to your selected company.
+
+Every doctype includes a `Notes` field. The migration checks reused layouts and
+appends missing mapped fields while preserving existing field IDs, settings,
+and types. Exact `NOTES` values are combined when a document has more than one;
+RichText Notes preserve line breaks and escape plain text safely.
+
+Populated source fields that were not mapped are listed in
+`logs/unmapped-fields.csv` using the doctype, Passportal document ID, and field
+label, without field values. The transfer and final summary flag this report
+when it contains gaps. Review it after each migration to catch custom or changed
+Passportal fields; add an explicit mapping with the appropriate Hudu type before
+rerunning affected assets. Unknown fields are reported for review rather than
+assigned a guessed type.
 
 When a layout is created, you'll see the expected fields print out, like so
 <img width="903" height="520" alt="image" src="https://github.com/user-attachments/assets/80aff5f9-ed5e-4986-a038-399b3cfb51ff" />
@@ -231,6 +259,31 @@ After matching/adding passwords, you'll see some high-level information about yo
 If there are any errors that you encountered, a file corresponding to each will be found in:
 .\logs\errored
 Such error files are constructed so that they can be easily modified as-needed and a command can be re-issued without much trouble.
+
+### One-off Notes backfill
+
+To recover exact `NOTES` fields from an existing JSON API dump, run this in the
+PowerShell session already authenticated to the destination through HuduAPI:
+
+```powershell
+$preview = & .\jobs\backfill-notes.ps1 -ExportPath .\export-bcainc.huducloud.com.json -WhatIf
+$preview | Group-Object Status | Select-Object Name, Count
+
+$results = & .\jobs\backfill-notes.ps1 -ExportPath .\export-bcainc.huducloud.com.json
+$results | Group-Object Status | Select-Object Name, Count
+```
+
+The script matches existing assets by a unique `PassPortalID`, adds a RichText
+`Notes` field to affected layouts when missing, and fills empty Notes fields.
+It preserves line breaks, combines multiple `NOTES` fields on the same source
+document, and keeps all other layout fields and asset values. Existing nonempty
+Notes are reported as `AlreadyPresent` or `ExistingNotes` and left untouched.
+Unmatched IDs, duplicate matches, and conflicting export records are reported
+and skipped; assets are never created or matched by name. Use `-CompanyId 123`
+to limit the backfill to a Hudu company. Each result contains IDs and a status,
+without the note contents, so `$results` can be filtered to review skipped items.
+Exports named `export-<host>.json` must match the connected Hudu hostname.
+This job does not run the main migration or contact Passportal.
 
 ## Community & Socials
 

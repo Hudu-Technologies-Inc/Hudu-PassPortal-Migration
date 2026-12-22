@@ -662,8 +662,9 @@ function Get-RunbookBlockingRewriteIssues {
   return $issues
 }
 
-$existingPublicPhotos = Get-HuduPublicPhotos | Where-Object { $_.record_type -ieq 'Article' }
-$existingArticleUploads = Get-HuduUploads | Where-Object { $_.uploadable_type -ieq 'Article' }
+# Keep these caches as arrays even when only one existing file matches.
+$existingPublicPhotos = @(Get-HuduPublicPhotos | Where-Object { $_.record_type -ieq 'Article' })
+$existingArticleUploads = @(Get-HuduUploads | Where-Object { $_.uploadable_type -ieq 'Article' })
 
 foreach ($key in $convertedDocs.Keys) {
   $doc = $convertedDocs[$key]

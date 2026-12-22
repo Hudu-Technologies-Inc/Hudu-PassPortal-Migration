@@ -35,3 +35,5 @@ logs/PPdata.json
 *.json
 !artifacts/*.txt
 artifacts/2026-09-30T15.14.01.3503608-04.00.txt
+jobs/backfill-notes.ps1
+tests/Test-NotesBackfill.ps1
