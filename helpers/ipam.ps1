@@ -443,11 +443,17 @@ function Extract-IPv4sFromInterfaces {
         }
       }
       $prefix = if ($null -eq $netmask) {
-        ([regex]::Match($text.Substring($ipMatch.Index + $ipMatch.Length), '^\s*/\s*(\d{1,2})(?![\d.])')).Groups[1].Value
+        $suffix = $text.Substring($ipMatch.Index + $ipMatch.Length)
+        $prefixMatch = [regex]::Match($suffix, '^\s*/\s*(\d{1,2})(?![\d.])')
+        if ($prefixMatch.Success) {
+          $prefixMatch.Groups[1].Value
+        } elseif ($suffix -match '^\s*/') {
+          'invalid'
+        }
       } else { $null }
       $results.Add([pscustomobject]@{
         IP      = $ip
-        Prefix  = ($prefix ? [int]$prefix : $null)
+        Prefix  = $prefix
         Netmask = $netmask
         VlanId  = ($vid ? [int]$vid : $null)
       }) | Out-Null
