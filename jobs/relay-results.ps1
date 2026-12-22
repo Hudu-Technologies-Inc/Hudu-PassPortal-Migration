@@ -23,6 +23,9 @@ $assetResults=@"
 Created $($CreatedAssets.Count) Assets in Hudu from $foundDocs Docs Found in Passportal
 Your Hudu instance now has a total of $($(Get-HuduAssets).Count) assets
 "@
+if (@($UnmappedPassportalFields).Count) {
+    $assetResults += "`n$($UnmappedPassportalFields.Count) populated source fields need mapping review: $unmappedFieldsPath"
+}
 
 $passwordCsvCount = [int]$(if ($passportalData.csvData.passwords) { $passportalData.csvData.passwords.count } else { 0 })
 $vaultCsvCount = [int]$(if ($passportalData.csvData.vault) { $passportalData.csvData.vault.count } else { 0 })

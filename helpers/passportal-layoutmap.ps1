@@ -292,6 +292,8 @@ function Get-PassportalFieldMapForType {
         )
     }
     $rawFields = @($fieldMap[$Type.ToLower()] ?? @())
+    # Notes is available on every doctype, including types with Additional Notes.
+    $rawFields += @{label="Notes"; field_type="RichText"}
     $rawFields += @{label="PassPortalID"; field_type="Text"}
 
     $fields = [System.Collections.Generic.List[object]]::new()
@@ -313,4 +315,54 @@ function Get-PassportalFieldMapForType {
         $fields[$i].position = $i + 1
     }
     return $fields.ToArray()
+}
+
+function Sync-PassportalLayoutFields {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][int]$LayoutId,
+        [Parameter(Mandatory)][array]$FieldMap
+    )
+
+    $response = Get-HuduAssetLayouts -LayoutId $LayoutId -ErrorAction Stop
+    $layout = $response.asset_layout ?? $response
+    if (-not $layout -or $layout.id -ne $LayoutId -or -not (Test-PPProperty $layout 'fields')) {
+        throw "Could not read the complete field definitions for layout $LayoutId."
+    }
+    $labels = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $allFields = [System.Collections.Generic.List[object]]::new()
+    $position = 0
+    foreach ($field in @($layout.fields)) {
+        if ([string]::IsNullOrWhiteSpace($field.label) -or -not $labels.Add($field.label)) {
+            throw "Layout $LayoutId has an unlabeled or duplicate field; cannot safely synchronize it."
+        }
+        $copy = @{}
+        if ($field -is [System.Collections.IDictionary]) {
+            foreach ($key in $field.Keys) { $copy[$key] = $field[$key] }
+        } else {
+            foreach ($property in $field.PSObject.Properties) { $copy[$property.Name] = $property.Value }
+        }
+        $allFields.Add($copy)
+        $position = [Math]::Max($position, [int]$field.position)
+        if ($field.label -ieq 'Notes' -and $field.field_type -notin @('RichText', 'Text')) {
+            throw "Notes on layout $LayoutId must be a RichText or Text field."
+        }
+    }
+    $missing = @($FieldMap | Where-Object { -not $labels.Contains($_.label) })
+    if ($missing.Count -eq 0) { return $layout }
+    foreach ($field in $missing) {
+        $position++
+        $allFields.Add(@{ label = $field.label; field_type = $field.field_type; position = $position })
+    }
+    # Include original field IDs and settings; never replace the layout with
+    # just the new definitions or change existing field types.
+    $null = Set-HuduAssetLayout -Id $LayoutId -Fields ($allFields.ToArray()) -ErrorAction Stop
+    $response = Get-HuduAssetLayouts -LayoutId $LayoutId -ErrorAction Stop
+    $layout = $response.asset_layout ?? $response
+    $labels.Clear()
+    foreach ($field in @($layout.fields)) { [void]$labels.Add($field.label) }
+    if (-not $layout -or $layout.id -ne $LayoutId -or @($FieldMap | Where-Object { -not $labels.Contains($_.label) }).Count) {
+        throw "Could not verify all mapped fields on layout $LayoutId after synchronization."
+    }
+    return $layout
 }
