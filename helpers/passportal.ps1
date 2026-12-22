@@ -881,7 +881,9 @@ function Get-NormalizedPassportalFields {
     if ($null -ne $UnmappedFields) {
         foreach ($entry in $fieldLookup.Entries) {
             if ($used.Contains($entry)) { continue }
-            $rawValue = Get-PPPropertyValue -Object $entry.Raw -Name 'value'
+            $rawValue = if ($entry.Raw -is [string] -or $entry.Raw -is [ValueType]) {
+                $entry.Raw
+            } else { Get-PPPropertyValue -Object $entry.Raw -Name 'value' }
             if (-not (Test-PassportalPopulatedFieldValue $rawValue)) { continue }
             $UnmappedFields.Add([pscustomobject]@{
                 Doctype = $Doctype; PassportalId = $passportalIdText; FieldLabel = $entry.Label
