@@ -823,7 +823,9 @@ function Get-PassportalNotesText {
         if ("$($entry.Label)".Trim() -ine 'Notes') { continue }
         # Read the actual value: Resolve-PPValue can fall back to the field's
         # name when a value is empty, and Notes must never contain that label.
-        $value = Get-PPPropertyValue -Object $entry.Raw -Name 'value'
+        $value = if (Test-PPProperty -Object $entry.Raw -Name 'value') {
+            Get-PPPropertyValue -Object $entry.Raw -Name 'value'
+        } else { $entry.Raw }
         $text = if ($value -is [string]) { $value } else { Get-PPPropertyValue -Object $value -Name 'text' }
         if ($text -isnot [string] -or [string]::IsNullOrWhiteSpace($text)) { continue }
         $text = $text -replace "\r\n?", "`n"
