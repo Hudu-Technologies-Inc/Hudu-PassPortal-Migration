@@ -13,5 +13,3 @@ $AssociatePassowrdsAssets = $false # if this is turned on, you may have to match
 $PassportalPasswordFolderScope = "Global" # Global, Company, or None. Global creates/reuses password folders without a company id so they can be reused across companies.
 $csvPath = "" # Your absolute path to CSV export files
 . .\Passportal-Migration.ps1
-
-

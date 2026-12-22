@@ -2,6 +2,8 @@ $TransferIDX = 0
 $TransferredTotal = $passportalData.Clients.count
 $huducompanies = Get-HuduCompanies
 $script:huduAssetCache = @{}
+$syncedLayouts = @{}
+$UnmappedPassportalFields = [System.Collections.Generic.List[object]]::new()
 
 function ConvertTo-PassportalCompanyMatchName {
     param([AllowNull()][string]$Text)
@@ -339,6 +341,14 @@ foreach ($PPcompany in $PassportalData.Clients) {
             Set-PrintAndLog -message "No usable Hudu layout was available for $layoutName; skipping $doctype assets for $($PPcompany.decodedName)." -Color DarkYellow
             continue
         }
+        if (-not $syncedLayouts.ContainsKey([int]$matchedLayout.id)) {
+            Set-PrintAndLog -message "Checking mapped fields on layout $layoutName." -Color DarkCyan
+            $syncedLayouts[[int]$matchedLayout.id] = Sync-PassportalLayoutFields -LayoutId $matchedLayout.id -FieldMap $fieldMap
+        }
+        $matchedLayout = $syncedLayouts[[int]$matchedLayout.id]
+        # Reuse Text Notes fields as plain text; new Notes fields are RichText.
+        $notesDefinition = $matchedLayout.fields | Where-Object { $_.label -ieq 'Notes' }
+        ($fieldMap | Where-Object { $_.label -ieq 'Notes' }).field_type = $notesDefinition.field_type
         $existingAssetIndexes = Get-HuduAssetMigrationIndexes -CompanyId $MatchedCompany.id -LayoutId $matchedLayout.id
         
 
@@ -365,14 +375,17 @@ foreach ($PPcompany in $PassportalData.Clients) {
                 $detail = if ($passportalDocId) { $detailById[$passportalDocId] } else { $null }
                 $fields = Get-PassportalDocumentFields -Detail $detail
                 $fieldLookup = New-PassportalFieldLookup -ppFields $fields
+                $mappedSourceEntries = [System.Collections.Generic.List[object]]::new()
 
                 $newAsset = Get-TopLevelFieldforAsset -data $data `
                                                       -doctype $doctype `
                                                       -layoutId $matchedLayout.id `
                                                       -companyId $MatchedCompany.id `
                                                       -fields $fields `
-                                                      -fieldLookup $fieldLookup
-                $customFields = Get-NormalizedPassportalFields -ppFields $fields -fieldMap $fieldMap -passportalId $passportalDocId -fieldLookup $fieldLookup
+                                                      -fieldLookup $fieldLookup `
+                                                      -MappedSourceEntries $mappedSourceEntries
+                $customFields = Get-NormalizedPassportalFields -ppFields $fields -fieldMap $fieldMap -passportalId $passportalDocId `
+                    -fieldLookup $fieldLookup -MappedSourceEntries $mappedSourceEntries -UnmappedFields $UnmappedPassportalFields -Doctype $doctype
                 if ($customFields -and $customFields.count -gt 0){
                     $newAsset["Fields"]=$customFields
                     Write-Host "$(Get-JsonString $customFields)"
@@ -443,3 +456,16 @@ foreach ($PPcompany in $PassportalData.Clients) {
 
 Write-Progress -Activity "Transferring items from Passportal" -Completed
 Set-PrintAndLog -message "Asset transfer complete: $($CreatedAssets.Count) created/updated asset operation(s) across $TransferredTotal Passportal client(s)." -Color DarkCyan
+
+$UnmappedPassportalFields = @($UnmappedPassportalFields | Sort-Object Doctype, PassportalId, FieldLabel -Unique)
+$unmappedFieldsPath = Join-Path $logsFolder 'unmapped-fields.csv'
+if ($UnmappedPassportalFields.Count) {
+    $UnmappedPassportalFields | Export-Csv -LiteralPath $unmappedFieldsPath -NoTypeInformation -Encoding utf8 -ErrorAction Stop
+    $warning = "$($UnmappedPassportalFields.Count) populated source fields have no mapping. Review $unmappedFieldsPath."
+    Write-Warning $warning
+    Set-PrintAndLog -message $warning -Color DarkYellow
+    [void]$RunSummary.Warnings.Add($warning)
+} else {
+    # Replace any report from an earlier run, including when there are no gaps.
+    Set-Content -LiteralPath $unmappedFieldsPath -Value '"Doctype","PassportalId","FieldLabel"' -Encoding utf8 -ErrorAction Stop
+}

@@ -191,6 +191,19 @@ If there are companies present in Hudu, you'll be prompted for which company (if
 
 During this prompt, you can select 1 for Skip, 2 for create new if there are no matches. Otherwise, selecting an existing company in Hudu will attribute that client's assets/objects to your selected company.
 
+Every doctype includes a `Notes` field. The migration checks reused layouts and
+appends missing mapped fields while preserving existing field IDs, settings,
+and types. Exact `NOTES` values are combined when a document has more than one;
+RichText Notes preserve line breaks and escape plain text safely.
+
+Populated source fields that were not mapped are listed in
+`logs/unmapped-fields.csv` using the doctype, Passportal document ID, and field
+label, without field values. The transfer and final summary flag this report
+when it contains gaps. Review it after each migration to catch custom or changed
+Passportal fields; add an explicit mapping with the appropriate Hudu type before
+rerunning affected assets. Unknown fields are reported for review rather than
+assigned a guessed type.
+
 When a layout is created, you'll see the expected fields print out, like so
 <img width="903" height="520" alt="image" src="https://github.com/user-attachments/assets/80aff5f9-ed5e-4986-a038-399b3cfb51ff" />
 
@@ -246,6 +259,31 @@ After matching/adding passwords, you'll see some high-level information about yo
 If there are any errors that you encountered, a file corresponding to each will be found in:
 .\logs\errored
 Such error files are constructed so that they can be easily modified as-needed and a command can be re-issued without much trouble.
+
+### One-off Notes backfill
+
+To recover exact `NOTES` fields from an existing JSON API dump, run this in the
+PowerShell session already authenticated to the destination through HuduAPI:
+
+```powershell
+$preview = & .\jobs\backfill-notes.ps1 -ExportPath .\export-bcainc.huducloud.com.json -WhatIf
+$preview | Group-Object Status | Select-Object Name, Count
+
+$results = & .\jobs\backfill-notes.ps1 -ExportPath .\export-bcainc.huducloud.com.json
+$results | Group-Object Status | Select-Object Name, Count
+```
+
+The script matches existing assets by a unique `PassPortalID`, adds a RichText
+`Notes` field to affected layouts when missing, and fills empty Notes fields.
+It preserves line breaks, combines multiple `NOTES` fields on the same source
+document, and keeps all other layout fields and asset values. Existing nonempty
+Notes are reported as `AlreadyPresent` or `ExistingNotes` and left untouched.
+Unmatched IDs, duplicate matches, and conflicting export records are reported
+and skipped; assets are never created or matched by name. Use `-CompanyId 123`
+to limit the backfill to a Hudu company. Each result contains IDs and a status,
+without the note contents, so `$results` can be filtered to review skipped items.
+Exports named `export-<host>.json` must match the connected Hudu hostname.
+This job does not run the main migration or contact Passportal.
 
 ## Community & Socials
 

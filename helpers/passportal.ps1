@@ -751,13 +751,16 @@ function Get-TopLevelFieldforAsset {
         [int]$layoutId,
         [int]$companyId,
         $fields,
-        $fieldLookup
+        $fieldLookup,
+        [AllowNull()][AllowEmptyCollection()][System.Collections.Generic.List[object]]$MappedSourceEntries
     )
 
     if ($null -eq $fieldLookup) { $fieldLookup = New-PassportalFieldLookup -ppFields $fields }
-    $fieldName = Find-PassportalFieldValueInLookup -FieldLookup $fieldLookup -Labels @("Asset Name", "Name", "Device Name", "Hostname", "Title")
-    $name = ConvertTo-HuduAssetFieldValue ($data.label ?? $data.name ?? $fieldName ?? "Unnamed $doctype")
+    $nameEntry = Find-PassportalFieldEntryInLookup -FieldLookup $fieldLookup -Labels @("Asset Name", "Name", "Device Name", "Hostname", "Title")
+    $name = ConvertTo-HuduAssetFieldValue ($data.label ?? $data.name ?? $nameEntry.Value ?? "Unnamed $doctype")
     if (-not (Test-PassportalMeaningfulValue $name)) { $name = "Unnamed $doctype" }
+    if ($null -ne $MappedSourceEntries -and $null -ne $nameEntry -and
+        (ConvertTo-HuduAssetFieldValue $nameEntry.Value) -ceq $name) { $MappedSourceEntries.Add($nameEntry) }
 
     $props = @{
         AssetLayoutId = $layoutId
@@ -773,7 +776,8 @@ function Get-TopLevelFieldforAsset {
     )
 
     foreach ($prop in $optionalProps) {
-        $resolved = ConvertTo-HuduAssetFieldValue (Find-PassportalFieldValueInLookup -FieldLookup $fieldLookup -Labels $prop.labels)
+        $entry = Find-PassportalFieldEntryInLookup -FieldLookup $fieldLookup -Labels $prop.labels
+        $resolved = ConvertTo-HuduAssetFieldValue $entry.Value
         foreach ($label in $prop.labels) {
             if ($resolved -and (ConvertTo-PassportalLookupKey $resolved) -eq (ConvertTo-PassportalLookupKey $label)) {
                 $resolved = $null
@@ -782,6 +786,7 @@ function Get-TopLevelFieldforAsset {
         }
         if (Test-PassportalMeaningfulValue $resolved) {
             $props[$prop.name] = $resolved
+            if ($null -ne $MappedSourceEntries) { $MappedSourceEntries.Add($entry) }
             Write-Verbose "Found optional asset property $($prop.name) = $resolved"
         }
     }
@@ -789,30 +794,100 @@ function Get-TopLevelFieldforAsset {
     return $props
 }
 
+function Test-PassportalPopulatedFieldValue {
+    param([AllowNull()]$Value, [int]$Depth = 0)
+
+    if ($null -eq $Value -or $Depth -gt 20) { return $false }
+    if ($Value -is [string] -or $Value -is [ValueType]) { return Test-PassportalMeaningfulValue $Value }
+    if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [System.Collections.IDictionary]) {
+        foreach ($item in $Value) {
+            if (Test-PassportalPopulatedFieldValue -Value $item -Depth ($Depth + 1)) { return $true }
+        }
+    } else {
+        $properties = if ($Value -is [System.Collections.IDictionary]) {
+            $Value.GetEnumerator() | ForEach-Object { [pscustomobject]@{ Name = $_.Key; Value = $_.Value } }
+        } else { $Value.PSObject.Properties }
+        foreach ($property in $properties) {
+            if ($property.Name -ine 'type' -and
+                (Test-PassportalPopulatedFieldValue -Value $property.Value -Depth ($Depth + 1))) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-PassportalNotesText {
+    param([AllowNull()][AllowEmptyCollection()][object[]]$Entries)
+
+    $texts = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in $Entries) {
+        if ("$($entry.Label)".Trim() -ine 'Notes') { continue }
+        # Read the actual value: Resolve-PPValue can fall back to the field's
+        # name when a value is empty, and Notes must never contain that label.
+        $value = Get-PPPropertyValue -Object $entry.Raw -Name 'value'
+        $text = if ($value -is [string]) { $value } else { Get-PPPropertyValue -Object $value -Name 'text' }
+        if ($text -isnot [string] -or [string]::IsNullOrWhiteSpace($text)) { continue }
+        $text = $text -replace "\r\n?", "`n"
+        if (-not $texts.Contains($text)) { $texts.Add($text) }
+    }
+    if ($texts.Count) { return $texts -join "`n`n" }
+    return $null
+}
+
 function Get-NormalizedPassportalFields {
     param(
         [Parameter(Mandatory)] $ppFields,   # hashtable/psobject: Passportal .Fields bag
         [Parameter(Mandatory)][array]$fieldMap, # Hudu layout fields (with .label)
         [AllowNull()]$passportalId,
-        $fieldLookup
+        $fieldLookup,
+        [AllowNull()][AllowEmptyCollection()][System.Collections.Generic.List[object]]$MappedSourceEntries,
+        [AllowNull()][AllowEmptyCollection()][System.Collections.Generic.List[object]]$UnmappedFields,
+        [string]$Doctype
     )
 
     if ($null -eq $fieldLookup) { $fieldLookup = New-PassportalFieldLookup -ppFields $ppFields }
+    $used = [System.Collections.Generic.HashSet[object]]::new()
+    foreach ($entry in $MappedSourceEntries) { [void]$used.Add($entry) }
     $result = @{}
     foreach ($field in $fieldMap) {
         $label = $field.label
         if (-not $label) { continue }
         if ($label -ieq "PassPortalID") { continue }
 
+        if ($label -ieq 'Notes') {
+            $notesEntries = @($fieldLookup.Entries | Where-Object { $_.Label.Trim() -ieq 'Notes' })
+            $notes = Get-PassportalNotesText -Entries $notesEntries
+            if (-not [string]::IsNullOrWhiteSpace($notes)) {
+                $result[$label] = if ($field.field_type -ieq 'RichText') {
+                    [System.Net.WebUtility]::HtmlEncode($notes) -replace "`n", '<br>'
+                } else { $notes }
+                foreach ($entry in $notesEntries) { [void]$used.Add($entry) }
+            }
+            continue
+        }
+
         $matched = Find-PassportalFieldEntryInLookup -FieldLookup $fieldLookup -Labels @($label)
         if ($matched) {
             $val = ConvertTo-HuduAssetFieldValue -Value $matched.Value -FieldType ($field.field_type ?? "Text") -FieldLabel $label
-            if (Test-PassportalMeaningfulValue $val) { $result[$label] = $val }
+            if (Test-PassportalMeaningfulValue $val) {
+                $result[$label] = $val
+                [void]$used.Add($matched)
+            }
         }
     }
 
     $passportalIdText = ConvertTo-PassportalIdString $passportalId
     if ($passportalIdText) { $result['PassPortalID'] = $passportalIdText }
+
+    if ($null -ne $UnmappedFields) {
+        foreach ($entry in $fieldLookup.Entries) {
+            if ($used.Contains($entry)) { continue }
+            $rawValue = Get-PPPropertyValue -Object $entry.Raw -Name 'value'
+            if (-not (Test-PassportalPopulatedFieldValue $rawValue)) { continue }
+            $UnmappedFields.Add([pscustomobject]@{
+                Doctype = $Doctype; PassportalId = $passportalIdText; FieldLabel = $entry.Label
+            })
+        }
+    }
 
     return $result
 }

@@ -419,15 +419,36 @@ function Extract-IPv4sFromInterfaces {
       }
     }
 
-    # fallback: parse any IPv4s out of strings
-    foreach ($ip in Extract-IPv4sFromString -Text ([string]$raw)) {
-      # try to detect /XX and vlan N around it
-      $prefix = ([regex]::Match([string]$raw, [regex]::Escape($ip) + '/(\d{1,2})')).Groups[1].Value
-      $vid    = ([regex]::Match([string]$raw, '\bvlan\s+(\d{1,4})\b', 'IgnoreCase')).Groups[1].Value
+    # Classify adjacent host/mask pairs before emitting host observations.
+    # Keep invalid explicit masks attached too, so validation can reject the
+    # interface instead of importing the mask as a separate public address.
+    $text = [string]$raw
+    $ipMatches = [regex]::Matches($text, $__Ipv4Rx)
+    $vid = ([regex]::Match($text, '\bvlan\s+(\d{1,4})\b', 'IgnoreCase')).Groups[1].Value
+    for ($i = 0; $i -lt $ipMatches.Count; $i++) {
+      $ipMatch = $ipMatches[$i]
+      $ip = $ipMatch.Value
+      $netmask = $null
+      if ($i + 1 -lt $ipMatches.Count) {
+        $maskMatch = $ipMatches[$i + 1]
+        $separator = $text.Substring($ipMatch.Index + $ipMatch.Length, $maskMatch.Index - $ipMatch.Index - $ipMatch.Length)
+        if ($separator -match '^\s*(?:/|[,;]?\s*(?:subnet\s*mask|netmask|mask)\s*[:=]?)?\s*$') {
+          $maskBits = ([Net.IPAddress]::Parse($maskMatch.Value).GetAddressBytes() | ForEach-Object {
+            [Convert]::ToString($_, 2).PadLeft(8, '0')
+          }) -join ''
+          if ($separator -match '\S' -or $maskBits -match '^1*0*$' -or $maskMatch.Value.StartsWith('255.')) {
+            $netmask = $maskMatch.Value
+            $i++
+          }
+        }
+      }
+      $prefix = if ($null -eq $netmask) {
+        ([regex]::Match($text.Substring($ipMatch.Index + $ipMatch.Length), '^\s*/\s*(\d{1,2})(?![\d.])')).Groups[1].Value
+      } else { $null }
       $results.Add([pscustomobject]@{
         IP      = $ip
         Prefix  = ($prefix ? [int]$prefix : $null)
-        Netmask = $null
+        Netmask = $netmask
         VlanId  = ($vid ? [int]$vid : $null)
       }) | Out-Null
     }
@@ -1116,9 +1137,32 @@ function Ensure-HuduIPAddress {
     [bool]$SkipDNSValidation=$true
   )
 
-  # Try to find existing IP by company+network+address (adjust if your API exposes a direct GET)
+  # Look up by company/address even when layouts infer different network sizes.
   $existing = Get-HuduIPAddresses -CompanyId $CompanyId -Address $Address | Where-Object { $_.address -eq $Address } | Select-Object -First 1
-  if ($existing) { return $existing }
+  if ($existing) {
+    $updateParams = @{ Id = $existing.id }
+    $hasRequestedAsset = $PSBoundParameters.ContainsKey('AssetId') -and $AssetId -gt 0
+    $canAssign = $hasRequestedAsset -and (-not $existing.asset_id -or $existing.asset_id -eq $AssetId)
+    if ($canAssign -and -not $existing.asset_id) { $updateParams.AssetID = $AssetId }
+
+    # A gateway may be observed before its owning asset's layout. Backfill that
+    # link/status without replacing an existing owner or downgrading a later
+    # gateway-only observation to unassigned. Preserve other established states.
+    if ($PSBoundParameters.ContainsKey('Status') -and -not [string]::IsNullOrWhiteSpace($Status) -and $existing.status -ne $Status) {
+      if (($canAssign -and ([string]::IsNullOrWhiteSpace($existing.status) -or $existing.status -eq 'unassigned')) -or
+          (-not $hasRequestedAsset -and -not $existing.asset_id -and [string]::IsNullOrWhiteSpace($existing.status))) {
+        $updateParams.Status = $Status
+      }
+    }
+    if ($canAssign -and $PSBoundParameters.ContainsKey('FQDN') -and -not [string]::IsNullOrWhiteSpace($FQDN) -and [string]::IsNullOrWhiteSpace($existing.fqdn)) {
+      $updateParams.FQDN = $FQDN
+    }
+    if ($updateParams.Count -gt 1) {
+      $updateParams.SkipDNSValidation = $SkipDNSValidation
+      return (Set-HuduIPAddress @updateParams)
+    }
+    return $existing
+  }
 
   $newIpParams = @{
     Address = $Address
