@@ -905,7 +905,12 @@ function Invoke-HuduConfigurationIPAMSync {
     $vlanIds = @(
       $obs |
         ForEach-Object { $_.VlanIds } |
-        Where-Object { $_ -ge 1 -and $_ -le 4094 } |
+        Where-Object {
+          if ($_ -ge 1 -and $_ -lt 4) {
+            Write-Warning "Skipping VLAN $_ because the HuduAPI client requires VLAN IDs from 4 to 4094."
+          }
+          $_ -ge 4 -and $_ -le 4094
+        } |
         Sort-Object -Unique
     )
     if ($vlanIds.Count -gt 0) {
