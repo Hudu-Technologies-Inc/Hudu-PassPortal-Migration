@@ -1251,9 +1251,28 @@ function Ensure-HuduVlanZone {
   $existing = (Get-HuduVlanZones -CompanyId $CompanyId) |
               Where-Object { $_.name -eq $ZoneName } | Select-Object -First 1
   if ($existing) {
-    # Optionally backfill ranges if missing and we have some
-    if ($Ranges -and -not $existing.vlan_id_ranges) {
-      try { Set-HuduVlanZone -Id $existing.id -VlanIdRanges $Ranges | Out-Null } catch {}
+    if (-not [string]::IsNullOrWhiteSpace($Ranges)) {
+      $ids = @(
+        foreach ($rangeText in @($existing.vlan_id_ranges, $Ranges)) {
+          if ([string]::IsNullOrWhiteSpace($rangeText)) { continue }
+          foreach ($part in ($rangeText -split ',')) {
+            if ($part.Trim() -notmatch '^(\d{1,4})(?:-(\d{1,4}))?$') {
+              throw 'Cannot merge an invalid VLAN zone range.'
+            }
+            $first = [int]$Matches[1]
+            $last = if ($Matches[2]) { [int]$Matches[2] } else { $first }
+            if ($first -lt 1 -or $last -gt 4094 -or $first -gt $last) {
+              throw 'Cannot merge an invalid VLAN zone range.'
+            }
+            $first..$last
+          }
+        }
+      )
+      $mergedRanges = Compress-IntsToRanges -Ints $ids
+      if ($mergedRanges -ne $existing.vlan_id_ranges) {
+        Set-HuduVlanZone -Id $existing.id -VlanIdRanges $mergedRanges -ErrorAction Stop | Out-Null
+        $existing.vlan_id_ranges = $mergedRanges
+      }
     }
     return $existing
   }
