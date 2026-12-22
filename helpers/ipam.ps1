@@ -424,10 +424,15 @@ function Extract-IPv4sFromInterfaces {
     # interface instead of importing the mask as a separate public address.
     $text = [string]$raw
     $ipMatches = [regex]::Matches($text, $__Ipv4Rx)
-    $vid = ([regex]::Match($text, '\bvlan\s+(\d{1,4})\b', 'IgnoreCase')).Groups[1].Value
+    $records = [regex]::Matches($text, '[^;\r\n]+')
+    $recordIndex = 0
     for ($i = 0; $i -lt $ipMatches.Count; $i++) {
       $ipMatch = $ipMatches[$i]
       $ip = $ipMatch.Value
+      # Only use VLAN tags from the semicolon/newline record containing this
+      # host. Keep mask pairing over the original text for wrapped mask labels.
+      while ($recordIndex + 1 -lt $records.Count -and $records[$recordIndex + 1].Index -le $ipMatch.Index) { $recordIndex++ }
+      $vid = ([regex]::Match($records[$recordIndex].Value, '\bvlan\s+(\d{1,4})\b', 'IgnoreCase')).Groups[1].Value
       $netmask = $null
       if ($i + 1 -lt $ipMatches.Count) {
         $maskMatch = $ipMatches[$i + 1]
@@ -659,7 +664,9 @@ function Invoke-HuduAssetIPAMSync {
     [string]$HostnameFieldLabel = 'Hostname',
     [string]$DefaultGatewayFieldLabel = 'Default Gateway',
     [ValidateRange(8,30)][int]$DefaultPrivatePrefix = 24,
-    [ValidateRange(0,32)][int]$DefaultPublicPrefix = 32
+    [ValidateRange(0,32)][int]$DefaultPublicPrefix = 32,
+    [hashtable]$NetworkCache = @{},
+    [hashtable]$VlanCache = @{}
   )
 
   begin {
@@ -747,13 +754,15 @@ function Invoke-HuduAssetIPAMSync {
       return
     }
 
-    Invoke-HuduConfigurationIPAMSync -MatchedConfigurations $matchedAssets
+    Invoke-HuduConfigurationIPAMSync -MatchedConfigurations $matchedAssets -NetworkCache $NetworkCache -VlanCache $VlanCache
   }
 }
 
 function Invoke-HuduConfigurationIPAMSync {
   param(
-    [Parameter(Mandatory)]$MatchedConfigurations
+    [Parameter(Mandatory)]$MatchedConfigurations,
+    [hashtable]$NetworkCache = @{},
+    [hashtable]$VlanCache = @{}
   )
   $IPAMResults = [System.Collections.ArrayList]@()
 
@@ -837,14 +846,14 @@ function Invoke-HuduConfigurationIPAMSync {
       )
 
       foreach ($publicIp in $publicSingles) {
-        $net = Ensure-HuduNetwork -CompanyId $companyId -Address $publicIp -Description 'Auto-imported from configurations (public host)'
+        $net = Ensure-HuduNetwork -CompanyId $companyId -Address $publicIp -Description 'Auto-imported from configurations (public host)' -NetworkCache $NetworkCache
         if ($net) { $ensuredNetworks.Add($net) | Out-Null }
       }
     }
 
     foreach ($cidr in $cidrs) {
       Write-Host "Processing network for CIDR $cidr"
-      $net = Ensure-HuduNetwork -CompanyId $companyId -Address $cidr -Name $cidr -Description 'Auto-imported from configurations'
+      $net = Ensure-HuduNetwork -CompanyId $companyId -Address $cidr -Name $cidr -Description 'Auto-imported from configurations' -NetworkCache $NetworkCache
       if ($net) { $ensuredNetworks.Add($net) | Out-Null }
     }
 
@@ -918,9 +927,9 @@ function Invoke-HuduConfigurationIPAMSync {
       $zone = Ensure-HuduVlanZone -CompanyId $companyId -ZoneName 'Imported VLANs' -Ranges $vlanRanges
       foreach ($vlanId in $vlanIds) {
         if ($zone) {
-          Ensure-HuduVlan -CompanyId $companyId -VlanId $vlanId -ZoneId $zone.id -Name "VLAN $vlanId" | Out-Null
+          Ensure-HuduVlan -CompanyId $companyId -VlanId $vlanId -ZoneId $zone.id -Name "VLAN $vlanId" -VlanCache $VlanCache | Out-Null
         } else {
-          Ensure-HuduVlan -CompanyId $companyId -VlanId $vlanId -Name "VLAN $vlanId" | Out-Null
+          Ensure-HuduVlan -CompanyId $companyId -VlanId $vlanId -Name "VLAN $vlanId" -VlanCache $VlanCache | Out-Null
         }
       }
     }
@@ -1217,7 +1226,8 @@ function Ensure-HuduNetwork {
     [Parameter(Mandatory)][string]$Address,   # host or CIDR
     [string]$Name,
     [string]$Description,
-    [int]$NetworkType # 0=private(default), 1=public
+    [int]$NetworkType, # 0=private(default), 1=public
+    [hashtable]$NetworkCache = @{}
   )
 
   $Address = $Address.Trim()
@@ -1239,21 +1249,27 @@ function Ensure-HuduNetwork {
 
   $Name = $Name ?? $Address
 
-  $existing = Get-HuduNetworks -CompanyId $CompanyId | Where-Object {
-      if (-not $_.address) { return $false }
-
-      $same  = ($_.address -eq $Address)
-      $cover = (Test-CidrContains -Outer $_.address -Inner $Address) -and
-              (Test-CidrContains -Outer $Address     -Inner $_.address)
-
-      return ($same -or $cover)
-  } | Select-Object -First 1
-
-  if ($existing) { return $existing }
+  if (-not $NetworkCache.ContainsKey($CompanyId)) {
+    $byCidr = @{}
+    foreach ($network in @(Get-HuduNetworks -CompanyId $CompanyId)) {
+      if (-not $network.address) { continue }
+      try { $cidr = Parse-Cidr $network.address } catch { continue }
+      # Network start/prefix preserves CIDR equivalence for host-form CIDRs.
+      $key = "$($cidr.Start)/$($cidr.Prefix)"
+      if (-not $byCidr.ContainsKey($key)) { $byCidr[$key] = $network }
+    }
+    $NetworkCache[$CompanyId] = $byCidr
+  }
+  $cidr = Parse-Cidr $Address
+  $key = "$($cidr.Start)/$($cidr.Prefix)"
+  $byCidr = $NetworkCache[$CompanyId]
+  if ($byCidr.ContainsKey($key)) { return $byCidr[$key] }
 
   Write-Host "Creating Network $Address (type=$([string]($NetworkType ?? 0))) for company $CompanyId"
-  New-HuduNetwork -CompanyId $CompanyId -Address $Address -name $(if ($([string]::IsNullOrEmpty($name))){$Address} else {$name}) `
+  $network = New-HuduNetwork -CompanyId $CompanyId -Address $Address -name $(if ($([string]::IsNullOrEmpty($name))){$Address} else {$name}) `
                   -Description $Description -NetworkType $($NetworkType ?? 0)
+  if ($network) { $byCidr[$key] = $network }
+  return $network
 }
 
 function Ensure-HuduVlanZone {
@@ -1304,19 +1320,35 @@ function Ensure-HuduVlan {
     [Parameter(Mandatory)][int]$CompanyId,
     [Parameter(Mandatory)][int]$VlanId,
     [int]$ZoneId,
-    [string]$Name
+    [string]$Name,
+    [hashtable]$VlanCache = @{}
   )
   $Name = $Name ?? "VLAN $VlanId"
-  $existing = (Get-HuduVlans -CompanyId $CompanyId) | Where-Object { $_.vlan_id -eq $VlanId } | Select-Object -First 1
+  if (-not $VlanCache.ContainsKey($CompanyId)) {
+    $byVlanId = @{}
+    foreach ($vlan in @(Get-HuduVlans -CompanyId $CompanyId)) {
+      if ($null -eq $vlan.vlan_id) { continue }
+      $key = [int]$vlan.vlan_id
+      if (-not $byVlanId.ContainsKey($key)) { $byVlanId[$key] = $vlan }
+    }
+    $VlanCache[$CompanyId] = $byVlanId
+  }
+  $byVlanId = $VlanCache[$CompanyId]
+  $existing = $byVlanId[$VlanId]
   if ($existing) {
     # attach zone if missing (best-effort)
     if ($ZoneId -and -not $existing.vlan_zone_id) {
-      try { Set-HuduVlan -Id $existing.id -VlanZoneId $ZoneId | Out-Null } catch {}
+      try {
+        $updated = Set-HuduVlan -Id $existing.id -VlanZoneId $ZoneId
+        if ($updated) { $byVlanId[$VlanId] = $updated; return $updated }
+      } catch {}
     }
     return $existing
   }
   Write-Host "Creating VLAN $VlanId ($Name) for company $CompanyId (zone=$ZoneId)"
-  New-HuduVlan -CompanyId $CompanyId -Name $Name -VlanId $VlanId -VlanZoneId $ZoneId
+  $vlan = New-HuduVlan -CompanyId $CompanyId -Name $Name -VlanId $VlanId -VlanZoneId $ZoneId
+  if ($vlan) { $byVlanId[$VlanId] = $vlan }
+  return $vlan
 }
 
 
@@ -1374,6 +1406,9 @@ function Invoke-OmniIPAMSyncByAssetLayout {
   $eligibleLayouts = @(Get-OmniIPAMEligibleAssetLayout @layoutParams)
   if ($DryRun) { return $eligibleLayouts }
 
+  # Share company indexes across layouts, and discard them after this sync.
+  $networkCache = @{}
+  $vlanCache = @{}
   foreach ($layoutCandidate in $eligibleLayouts) {
     if (-not $layoutCandidate.LayoutId) {
       Write-Warning "Skipping eligible layout '$($layoutCandidate.LayoutName)' because it has no layout ID."
@@ -1406,6 +1441,7 @@ function Invoke-OmniIPAMSyncByAssetLayout {
     $syncParams = @{
       Assets=$assetsWithIpValues; IPAddressFieldLabel=$layoutCandidate.IPAddressFieldLabels
       DefaultPrivatePrefix=$DefaultPrivatePrefix; DefaultPublicPrefix=$DefaultPublicPrefix
+      NetworkCache=$networkCache; VlanCache=$vlanCache
     }
     if ($layoutCandidate.HostnameFieldLabel) { $syncParams.HostnameFieldLabel=$layoutCandidate.HostnameFieldLabel }
     if ($layoutCandidate.DefaultGatewayFieldLabel) { $syncParams.DefaultGatewayFieldLabel=$layoutCandidate.DefaultGatewayFieldLabel }

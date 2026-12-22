@@ -19,6 +19,7 @@ function Reset-TestState {
     $script:networks = @()
     $script:zones = @()
     $script:vlans = @()
+    $script:networkCreationFailures = 0
 }
 
 function New-TestAsset {
@@ -86,12 +87,14 @@ function Set-HuduIPAddress {
 
 function Get-HuduNetworks {
     param([int]$CompanyId)
+    Add-TestCall 'Get-HuduNetworks' $PSBoundParameters
     $script:networks | Where-Object company_id -eq $CompanyId
 }
 
 function New-HuduNetwork {
     param([int]$CompanyId, [string]$Address, [string]$Name, [string]$Description, [int]$NetworkType)
     Add-TestCall 'New-HuduNetwork' $PSBoundParameters
+    if ($script:networkCreationFailures -gt 0) { $script:networkCreationFailures--; return $null }
     $record = [pscustomobject]@{ id = 101 + $script:networks.Count; company_id = $CompanyId; address = $Address }
     $script:networks += $record
     $record
@@ -116,15 +119,40 @@ function New-HuduVLANZone {
 
 function Get-HuduVlans {
     param([int]$CompanyId)
+    Add-TestCall 'Get-HuduVlans' $PSBoundParameters
     $script:vlans | Where-Object company_id -eq $CompanyId
 }
 
 function New-HuduVlan {
-    param([int]$CompanyId, [string]$Name, [int]$VlanId, [int]$VlanZoneId)
+    param([int]$CompanyId, [string]$Name, [ValidateRange(4,4094)][int]$VlanId, [int]$VlanZoneId)
     Add-TestCall 'New-HuduVlan' $PSBoundParameters
     $record = [pscustomobject]@{ id = 301 + $script:vlans.Count; company_id = $CompanyId; vlan_id = $VlanId; vlan_zone_id = $VlanZoneId }
     $script:vlans += $record
     $record
+}
+
+function Set-HuduVlan {
+    param([int]$Id, [int]$VlanZoneId)
+    Add-TestCall 'Set-HuduVlan' $PSBoundParameters
+    for ($i = 0; $i -lt $script:vlans.Count; $i++) {
+        if ($script:vlans[$i].id -ne $Id) { continue }
+        $record = $script:vlans[$i]
+        $script:vlans[$i] = [pscustomobject]@{
+            id = $Id; company_id = $record.company_id; vlan_id = $record.vlan_id; vlan_zone_id = $VlanZoneId
+        }
+        return $script:vlans[$i]
+    }
+    throw "Unknown VLAN ID $Id."
+}
+
+function Set-HuduVlanZone {
+    [CmdletBinding()]
+    param([int]$Id, [string]$VlanIdRanges)
+    Add-TestCall 'Set-HuduVlanZone' $PSBoundParameters
+    $zone = $script:zones | Where-Object id -eq $Id | Select-Object -First 1
+    if (-not $zone) { throw "Unknown VLAN zone ID $Id." }
+    $zone.vlan_id_ranges = $VlanIdRanges
+    $zone
 }
 
 function Get-HuduAssets {
@@ -344,6 +372,132 @@ Test-Case 'Gateway assignment works across layout ordering and reruns' {
         $null = Invoke-OmniIPAMSyncByAssetLayout @syncParams
         Assert-Equal @($script:calls | Where-Object Command -match '^(New|Set)-').Count 0
     }
+}
+
+Test-Case 'Text interface records keep their own VLANs and masks' {
+    foreach ($separator in @('; ', [string][char]10, [Environment]::NewLine)) {
+        $text = 'eth0: 10.0.1.12 255.255.255.0 vlan 10' + $separator + 'eth1: 10.0.2.12/25 vlan 20'
+        $interfaces = @(Convert-HuduIPAMAddressFieldToInterfaces -AddressValue $text -DeferDefaultPrefix)
+        Assert-Equal $interfaces.Count 2
+        Assert-Equal $interfaces[0].VlanId 10
+        Assert-Equal $interfaces[0].Prefix 24
+        Assert-Equal $interfaces[1].VlanId 20
+        Assert-Equal $interfaces[1].Prefix 25
+    }
+    $interfaces = @(Convert-HuduIPAMAddressFieldToInterfaces -AddressValue 'eth0: 10.0.1.12/24; eth1: 10.0.2.12/24 vlan 20')
+    Assert-Equal $interfaces[0].VlanId $null
+    Assert-Equal $interfaces[1].VlanId 20
+    $interfaces = @(Convert-HuduIPAMAddressFieldToInterfaces -AddressValue 'vlan 10 eth0: 10.0.1.12/24; vlan 20 eth1: 10.0.1.12/24')
+    Assert-Equal $interfaces.Count 2
+    Assert-Equal $interfaces[0].VlanId 10
+    Assert-Equal $interfaces[1].VlanId 20
+    $interfaces = @(Convert-HuduIPAMAddressFieldToInterfaces -AddressValue '10.0.1.12; Subnet Mask: 255.255.255.0')
+    Assert-Equal $interfaces.Count 1
+    Assert-Equal $interfaces[0].Prefix 24
+}
+
+Test-Case 'Text interface import creates every observed VLAN' {
+    $asset = New-TestAsset -Id 11 -Value 'eth0: 10.0.1.12/24 vlan 10; eth1: 10.0.2.12/24 vlan 20'
+    $null = Invoke-OmniIPAMSyncByAssetLayout -IPAddressFieldLabels $IPaddressFieldLabels -CachedAssets @($asset)
+    Assert-Equal $script:addresses.Count 2
+    Assert-Equal (($script:vlans.vlan_id | Sort-Object) -join ',') '10,20'
+    Assert-Equal $script:zones[0].vlan_id_ranges '10-10,20-20'
+}
+
+Test-Case 'Network cache preserves CIDR equivalence and company boundaries' {
+    $script:networks = @(
+        [pscustomobject]@{ id = 501; company_id = 1; address = '10.0.1.123/24' }
+        [pscustomobject]@{ id = 502; company_id = 1; address = '10.0.0.0/16' }
+        [pscustomobject]@{ id = 503; company_id = 1; address = 'invalid-network' }
+    )
+    $cache = @{}
+    $existing = Ensure-HuduNetwork -CompanyId 1 -Address '10.0.1.0/24' -NetworkCache $cache
+    Assert-Equal $existing.id 501
+    $created = Ensure-HuduNetwork -CompanyId 1 -Address '10.0.2.0/24' -NetworkCache $cache
+    $reused = Ensure-HuduNetwork -CompanyId 1 -Address '10.0.2.128/24' -NetworkCache $cache
+    Assert-Equal $reused.id $created.id
+    $otherCompany = Ensure-HuduNetwork -CompanyId 2 -Address '10.0.2.0/24' -NetworkCache $cache
+    Assert-Equal $otherCompany.company_id 2
+    Assert-Equal ($otherCompany.id -ne $created.id) $true
+    Assert-Equal @($script:calls | Where-Object { $_.Command -eq 'Get-HuduNetworks' -and $_.Parameters.CompanyId -eq 1 }).Count 1
+    Assert-Equal @($script:calls | Where-Object { $_.Command -eq 'Get-HuduNetworks' -and $_.Parameters.CompanyId -eq 2 }).Count 1
+    Assert-Equal @($script:calls | Where-Object Command -eq 'New-HuduNetwork').Count 2
+}
+
+Test-Case 'Failed network creations are not cached as successful' {
+    $script:networkCreationFailures = 1
+    $cache = @{}
+    $first = Ensure-HuduNetwork -CompanyId 1 -Address '198.51.100.7/32' -NetworkCache $cache
+    Assert-Equal $first $null
+    $second = Ensure-HuduNetwork -CompanyId 1 -Address '198.51.100.7/32' -NetworkCache $cache
+    Assert-Equal $second.address '198.51.100.7/32'
+    $third = Ensure-HuduNetwork -CompanyId 1 -Address '198.51.100.7/32' -NetworkCache $cache
+    Assert-Equal $third.id $second.id
+    Assert-Equal @($script:calls | Where-Object Command -eq 'Get-HuduNetworks').Count 1
+    Assert-Equal @($script:calls | Where-Object Command -eq 'New-HuduNetwork').Count 2
+}
+
+Test-Case 'VLAN cache remembers creations and zone updates per company' {
+    $script:vlans = @([pscustomobject]@{ id = 501; company_id = 1; vlan_id = 20; vlan_zone_id = $null })
+    $cache = @{}
+    $created = Ensure-HuduVlan -CompanyId 1 -VlanId 10 -ZoneId 201 -VlanCache $cache
+    $reused = Ensure-HuduVlan -CompanyId 1 -VlanId 10 -ZoneId 201 -VlanCache $cache
+    Assert-Equal $reused.id $created.id
+    $updated = Ensure-HuduVlan -CompanyId 1 -VlanId 20 -ZoneId 201 -VlanCache $cache
+    $reused = Ensure-HuduVlan -CompanyId 1 -VlanId 20 -ZoneId 201 -VlanCache $cache
+    Assert-Equal $updated.vlan_zone_id 201
+    Assert-Equal $reused.vlan_zone_id 201
+    $otherCompany = Ensure-HuduVlan -CompanyId 2 -VlanId 10 -ZoneId 202 -VlanCache $cache
+    Assert-Equal $otherCompany.company_id 2
+    Assert-Equal @($script:calls | Where-Object { $_.Command -eq 'Get-HuduVlans' -and $_.Parameters.CompanyId -eq 1 }).Count 1
+    Assert-Equal @($script:calls | Where-Object { $_.Command -eq 'Get-HuduVlans' -and $_.Parameters.CompanyId -eq 2 }).Count 1
+    Assert-Equal @($script:calls | Where-Object Command -eq 'New-HuduVlan').Count 2
+    Assert-Equal @($script:calls | Where-Object Command -eq 'Set-HuduVlan').Count 1
+}
+
+Test-Case 'A sync reads networks and VLANs once per company across layouts' {
+    $assets = @(
+        (New-TestAsset -Id 11 -LayoutId 10 -Value '[{"ip":"198.51.100.7","mask":32,"vlan_id":10},{"ip":"198.51.100.8","mask":32,"vlan_id":20}]')
+        (New-TestAsset -Id 22 -LayoutId 20 -Value '[{"ip":"198.51.100.7","mask":32,"vlan_id":10},{"ip":"198.51.100.9","mask":32,"vlan_id":30}]')
+        (New-TestAsset -Id 33 -CompanyId 2 -LayoutId 20 -Value '[{"ip":"198.51.100.7","mask":32,"vlan_id":10}]')
+    )
+    for ($run = 1; $run -le 2; $run++) {
+        $script:calls.Clear()
+        $null = Invoke-OmniIPAMSyncByAssetLayout -IPAddressFieldLabels $IPaddressFieldLabels -CachedAssets $assets
+        foreach ($companyId in @(1, 2)) {
+            Assert-Equal @($script:calls | Where-Object { $_.Command -eq 'Get-HuduNetworks' -and $_.Parameters.CompanyId -eq $companyId }).Count 1
+            Assert-Equal @($script:calls | Where-Object { $_.Command -eq 'Get-HuduVlans' -and $_.Parameters.CompanyId -eq $companyId }).Count 1
+        }
+        Assert-Equal $script:networks.Count 4
+        Assert-Equal $script:vlans.Count 4
+        Assert-Equal ($script:zones | Where-Object company_id -eq 1).vlan_id_ranges '10-10,20-20,30-30'
+        if ($run -eq 2) {
+            Assert-Equal @($script:calls | Where-Object Command -match '^(New|Set)-').Count 0
+        }
+    }
+}
+
+Test-Case 'Subnet voting uses a peer that reported the winning prefix' {
+    $observations = @(
+        [pscustomobject]@{ IP = '10.0.0.10'; ObservedMasks = @(24); Gateways = @() }
+        [pscustomobject]@{ IP = '10.0.0.150'; ObservedMasks = @(25); Gateways = @() }
+        [pscustomobject]@{ IP = '10.0.0.160'; ObservedMasks = @(25); Gateways = @() }
+    )
+    $cidrs = @(Guess-NetworksFromObservations -Observations $observations)
+    Assert-Equal (($cidrs | Sort-Object) -join ',') '10.0.0.0/24,10.0.0.128/25'
+    $networks = @($cidrs | ForEach-Object { [pscustomobject]@{ id = 1; company_id = 1; address = $_ } })
+    $index = @(Build-NetworkIndex -Networks $networks)
+    Assert-Equal (Find-NetworkForIp -Ip '10.0.0.10' -NetworkIndex $index -CompanyId 1).address '10.0.0.0/24'
+}
+
+Test-Case 'Unsupported VLAN IDs are skipped before client parameter binding' {
+    $asset = New-TestAsset -Id 11 -Value '[{"ip":"10.0.1.11","mask":24,"vlan_id":1},{"ip":"10.0.1.12","mask":24,"vlan_id":2},{"ip":"10.0.1.13","mask":24,"vlan_id":3},{"ip":"10.0.1.14","mask":24,"vlan_id":4}]'
+    $rejectedWarnings = @(Invoke-OmniIPAMSyncByAssetLayout -IPAddressFieldLabels $IPaddressFieldLabels -CachedAssets @($asset) 3>&1 |
+        Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+    Assert-Equal $rejectedWarnings.Count 3
+    Assert-Equal $script:vlans.Count 1
+    Assert-Equal $script:vlans[0].vlan_id 4
+    Assert-Equal $script:zones[0].vlan_id_ranges '4-4'
 }
 
 Write-Host "All $script:passed IPAM tests passed."
