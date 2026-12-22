@@ -966,7 +966,11 @@ function Guess-NetworksFromObservations {
     }
 
     if ($chosenPrefix) {
-      $firstPeerIp = @($peers | Select-Object -ExpandProperty IP -First 1)[0]
+      $firstPeerIp = if ($prefixVotes.Keys.Count -gt 0) {
+        $peers | Where-Object { $_.ObservedMasks -contains [int]$chosenPrefix } | Select-Object -ExpandProperty IP -First 1
+      } else {
+        $peers | Select-Object -ExpandProperty IP -First 1
+      }
       try {
         $network = Parse-Cidr ("{0}/{1}" -f $firstPeerIp, [int]$chosenPrefix)
         $netStart = Convert-UInt32ToIPv4 -Value ([uint32]$network.Start)
